@@ -1,107 +1,102 @@
-﻿const express = require("express");
-const cors = require("cors");
-const bcrypt = require("bcryptjs");
-const jwt = require("jsonwebtoken");
+﻿import express from "express";
+import cors from "cors";
+import crypto from "crypto";
 
 const app = express();
-app.use(cors());
-app.use(express.json());
+const PORT = process.env.PORT || 3000;
+const AUTH_SECRET = process.env.AUTH_SECRET || "dev-secret-change-in-prod";
 
-const users = [];
-const events = [];
-let nextUserId = 1;
-let nextEventId = 1;
+app.use(cors({ origin: "http://localhost:5174", credentials: true }));
+app.use(express.json({ limit: "100kb" }));
+
+const users = [
+  { id: 1, email: "admin@campus.edu", password: "123", role: "admin" },
+  { id: 2, email: "user@campus.edu", password: "123", role: "member" },
+];
+
+const events = [
+  { id: 1, title: "MIS457 Lab", ownerId: 2, kvkkAccepted: true },
+];
+
+function signToken(payload) {
+  const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sig = crypto.createHmac("sha256", AUTH_SECRET).update(data).digest("base64url");
+  return `${data}.${sig}`;
+}
+
+function verifyToken(token) {
+  if (!token || !token.includes(".")) return null;
+  const [data, sig] = token.split(".");
+  const expected = crypto.createHmac("sha256", AUTH_SECRET).update(data).digest("base64url");
+  if (sig !== expected) return null;
+  const payload = JSON.parse(Buffer.from(data, "base64url").toString("utf8"));
+  if (payload.exp && Date.now() > payload.exp) return null;
+  return payload;
+}
 
 function requireAuth(req, res, next) {
   const header = req.headers.authorization || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-  if (!token) return res.status(401).json({ error: "Please log in" });
-  try {
-    req.user = jwt.verify(token, process.env.JWT_SECRET);
-    next();
-  } catch {
-    res.status(401).json({ error: "Invalid or expired token" });
-  }
+  const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+  const user = verifyToken(token);
+  if (!user) return res.status(401).json({ error: "Kimlik dogrulamasi gerekli (401)" });
+  req.user = user;
+  next();
 }
 
-app.post("/api/auth/register", async (req, res) => {
-  const { name, email, password } = req.body || {};
-  if (!name || !email || !password || password.length < 8) {
-    return res.status(400).json({ error: "Name, email, password (8+)" });
-  }
-  if (users.some((u) => u.email === email)) {
-    return res.status(400).json({ error: "Email already used" });
-  }
-  const passwordHash = await bcrypt.hash(password, 10);
-  const user = { id: nextUserId++, name, email, passwordHash };
-  users.push(user);
-  res.status(201).json({ id: user.id, name: user.name });
-});
+function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!roles.includes(req.user.role)) {
+      return res.status(403).json({ error: "Bu islem icin yetkiniz yok (403)" });
+    }
+    next();
+  };
+}
 
-app.post("/api/auth/login", async (req, res) => {
+app.post("/api/auth/login", (req, res) => {
   const { email, password } = req.body || {};
-  if (!email || !password) {
-    return res.status(400).json({ error: "Missing data" });
-  }
-  const user = users.find((u) => u.email === email);
-  const ok = user && (await bcrypt.compare(password, user.passwordHash));
-  if (!ok) {
-    return res.status(401).json({ error: "Wrong email or password" });
-  }
-  const token = jwt.sign(
-    { userId: user.id, name: user.name },
-    process.env.JWT_SECRET,
-    { expiresIn: "2h" }
-  );
-  res.json({ token, name: user.name });
+  const found = users.find((u) => u.email === email && u.password === password);
+  if (!found) return res.status(401).json({ error: "Gecersiz kimlik bilgileri" });
+  const token = signToken({
+    sub: found.id,
+    email: found.email,
+    role: found.role,
+    exp: Date.now() + 1000 * 60 * 60 * 4,
+  });
+  res.json({ token, user: { id: found.id, email: found.email, role: found.role } });
 });
 
-app.get("/api/events", (_req, res) => {
-  res.json(events);
-});
-
-app.get("/api/events/:id", (req, res) => {
-  const event = events.find((e) => e.id === Number(req.params.id));
-  if (!event) return res.status(404).json({ error: "Not found" });
-  res.json(event);
-});
+app.get("/api/events", (_req, res) => res.json(events));
 
 app.post("/api/events", requireAuth, (req, res) => {
-  const { title, date } = req.body || {};
-  if (!title || !date) {
-    return res.status(400).json({ error: "Title and date required" });
+  const { title, kvkkAccepted } = req.body || {};
+  if (!kvkkAccepted) return res.status(400).json({ error: "KVKK aydinlatma onayi zorunlu" });
+  if (!title || typeof title !== "string" || title.trim().length < 2) {
+    return res.status(400).json({ error: "Gecerli bir baslik girin" });
   }
-  const event = {
-    id: nextEventId++,
-    title: String(title),
-    date,
-    organizerId: req.user.userId
+  const created = {
+    id: events.length + 1,
+    title: title.trim().slice(0, 120),
+    ownerId: req.user.sub,
+    kvkkAccepted: true,
   };
-  events.push(event);
-  res.status(201).json(event);
-});
-
-app.put("/api/events/:id", requireAuth, (req, res) => {
-  const event = events.find((e) => e.id === Number(req.params.id));
-  if (!event) return res.status(404).json({ error: "Not found" });
-  if (event.organizerId !== req.user.userId) {
-    return res.status(403).json({ error: "Not your event" });
-  }
-  if (req.body?.title) event.title = String(req.body.title);
-  if (req.body?.date) event.date = req.body.date;
-  res.json(event);
+  events.push(created);
+  res.status(201).json(created);
 });
 
 app.delete("/api/events/:id", requireAuth, (req, res) => {
-  const idx = events.findIndex((e) => e.id === Number(req.params.id));
-  if (idx === -1) return res.status(404).json({ error: "Not found" });
-  if (events[idx].organizerId !== req.user.userId) {
-    return res.status(403).json({ error: "Not your event" });
+  const id = Number(req.params.id);
+  const idx = events.findIndex((e) => e.id === id);
+  if (idx === -1) return res.status(404).json({ error: "Kayit bulunamadi" });
+  const item = events[idx];
+  if (item.ownerId !== req.user.sub && req.user.role !== "admin") {
+    return res.status(403).json({ error: "Sadece sahip veya admin silebilir (403)" });
   }
-  const [deleted] = events.splice(idx, 1);
-  res.json(deleted);
+  events.splice(idx, 1);
+  res.json({ deleted: id });
 });
 
-const port = process.env.PORT || 3000;
-app.listen(port, () => console.log("API running on http://localhost:" + port);
+app.get("/api/admin/audit", requireAuth, requireRole("admin"), (_req, res) => {
+  res.json({ totalEvents: events.length, status: "ok" });
+});
 
+app.listen(PORT, () => console.log(`API running on http://localhost:${PORT}`));

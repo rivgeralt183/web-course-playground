@@ -1,4 +1,4 @@
-﻿# MIS 457 - Week 9 Events Auth Lab
-
-## Privacy Notice (KVKK)
-We collect only your name, email, and a hashed password to authenticate accounts and manage events you create. Data is kept only while your account is active and can be deleted upon request.
+﻿# MIS457 Week 9 - Auth, Authorization, XSS & KVKK
+- Branch: `week9-events`
+- API: `http://localhost:3000`
+- Web: `http://localhost:5174`
